@@ -18,5 +18,7 @@ public interface IFileView
 
     event Action<MouseWheelEventArgs>? MouseWheelPreview;
 
+    event Action<IReadOnlyList<FolderItem>>? VisibleItemsChanged;
+
     event Action<string>? OpenInNewTabRequested;
 }

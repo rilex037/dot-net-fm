@@ -79,11 +79,18 @@ public partial class FileViewContainer : UserControl, IFileView
     private void SubscribeContentEvents(IFileViewContent content)
     {
         content.MouseWheelPreview += OnContentMouseWheelPreview;
+        content.VisibleItemsChanged += OnContentVisibleItemsChanged;
     }
 
     private void UnsubscribeContentEvents(IFileViewContent content)
     {
         content.MouseWheelPreview -= OnContentMouseWheelPreview;
+        content.VisibleItemsChanged -= OnContentVisibleItemsChanged;
+    }
+
+    private void OnContentVisibleItemsChanged(IReadOnlyList<FolderItem> items)
+    {
+        VisibleItemsChanged?.Invoke(items);
     }
 
     private void OnContentMouseWheelPreview(MouseWheelEventArgs e)
@@ -200,8 +207,7 @@ public partial class FileViewContainer : UserControl, IFileView
 
     private void ScrollItemIntoView(FolderItem item)
     {
-        if (ActiveItemsControl?.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement container)
-            container.BringIntoView();
+        _activeContent?.ScrollIntoView(item);
     }
 
     public bool SelectItemByPath(string fullPath)
@@ -356,12 +362,14 @@ public partial class FileViewContainer : UserControl, IFileView
         SelectionBorder.Width = rect.Width;
         SelectionBorder.Height = rect.Height;
 
-        if (Folders is IEnumerable<FolderItem> selectableFolders && ActiveItemsControl != null)
+        if (_activeContent != null && ActiveItemsControl != null)
         {
             var itemsControl = ActiveItemsControl;
             var canvas = SelectionCanvas;
             var snapshot = _preRubberBandSnapshot;
-            RubberBandHelper.ApplySelection(selectableFolders, rect, item =>
+
+            // Only items that currently have a visual can be under the rectangle; the rest are virtualized away.
+            RubberBandHelper.ApplySelection(_activeContent.GetRealizedItems(), rect, item =>
             {
                 if (itemsControl.ItemContainerGenerator.ContainerFromItem(item) is not ContentPresenter container)
                     return null;
@@ -453,6 +461,7 @@ public partial class FileViewContainer : UserControl, IFileView
 
     public void FocusRenameTextBox(FolderItem item)
     {
+        _activeContent?.ScrollIntoView(item);
         Application.Current.Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
             var textBox = FindRenameBox(item);
@@ -509,6 +518,8 @@ public partial class FileViewContainer : UserControl, IFileView
     public event Action<string, List<string>>? DropOnFileRequested;
 
     public event Action<MouseWheelEventArgs>? MouseWheelPreview;
+
+    public event Action<IReadOnlyList<FolderItem>>? VisibleItemsChanged;
 
     private void FileView_DragOver(object sender, DragEventArgs e)
     {
