@@ -64,7 +64,7 @@
     "IconSize": 15,
     "ScrollBarWidth": 14,
     "TabTitleMinWidth": 40,
-    "TabTitleMaxWidth": 150,
+    "TabTitleMaxWidth": 240,
     "TabCloseButtonSize": 12,
     "SidebarItemHeight": 26,
     "SectionHeaderHeight": 24

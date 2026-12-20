@@ -13,4 +13,9 @@ public sealed class WindowsIconProvider : IIconProvider
     {
         return NativeIconHelper.GetIconForFile(filePath);
     }
+
+    public BitmapSource? GetCachedTypeIcon(string path, bool isFolder)
+    {
+        return NativeIconHelper.GetCachedTypeIcon(path, isFolder);
+    }
 }

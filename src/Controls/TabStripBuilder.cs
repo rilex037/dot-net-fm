@@ -12,6 +12,7 @@ public sealed class TabStripBuilder
     private readonly TabManager _tabs;
     private readonly Dictionary<Guid, Action<TabStateRecord>> _titleHandlers = new();
     private Guid? _lastActiveId;
+    private Panel? _panel;
 
     public TabStripBuilder(IModule module, TabManager tabs)
     {
@@ -22,6 +23,7 @@ public sealed class TabStripBuilder
     public void Rebuild(Panel panel)
     {
         UnsubscribeAll();
+        _panel = panel;
         panel.Children.Clear();
 
         var overflow = panel as TabOverflowPanel;
@@ -89,8 +91,16 @@ public sealed class TabStripBuilder
             Foreground = (Brush)Application.Current.FindResource(isActive ? "TextPrimaryBrush" : "TextSecondaryBrush"),
             MinWidth = (double)Application.Current.FindResource("SizeTabTitleMinWidth"),
             MaxWidth = (double)Application.Current.FindResource("SizeTabTitleMaxWidth"),
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextTrimming = TextTrimming.None,
+            TextWrapping = TextWrapping.NoWrap,
+        };
+
+        // Overlong titles are cut off at the cell edge (no "..." suffix); the cell clips the text.
+        var titleHost = new Border
+        {
+            ClipToBounds = true,
             Margin = new Thickness(0, 0, 8, 0),
+            Child = titleBlock,
         };
 
         double closeBtnSize = (double)Application.Current.FindResource("SizeTabCloseButtonSize");
@@ -121,9 +131,9 @@ public sealed class TabStripBuilder
         var contentGrid = new Grid();
         contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         contentGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(titleBlock, 0);
+        Grid.SetColumn(titleHost, 0);
         Grid.SetColumn(closeButton, 1);
-        contentGrid.Children.Add(titleBlock);
+        contentGrid.Children.Add(titleHost);
         contentGrid.Children.Add(closeButton);
 
         var tabGrid = new Grid();
@@ -187,6 +197,13 @@ public sealed class TabStripBuilder
             {
                 titleBlock.Text = _module.FileProvider.GetDisplayTitle(s.ActivePath);
                 border.ToolTip = s.ActivePath;
+
+                // A tab is re-measured inside its old (slot) width, so its size never changes and the
+                // strip would keep the stale width. Re-run the strip layout so the tab auto-sizes to the
+                // new title (and shrinks evenly only when the strip is actually full).
+                _panel?.InvalidateMeasure();
+                if (isActive && _panel is TabOverflowPanel overflow)
+                    overflow.RevealActive();
             }
         }
         _titleHandlers[tabId] = TitleHandler;

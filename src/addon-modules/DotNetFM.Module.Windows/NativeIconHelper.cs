@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -60,8 +61,67 @@ public static class NativeIconHelper
     private const uint SHGFI_ICON      = 0x0100;
     private const uint SHGFI_LARGEICON = 0x0000;
 
+    private const uint SHGFI_USEFILEATTRIBUTES = 0x0010;
+    private const uint FILE_ATTRIBUTE_DIRECTORY = 0x0010;
+    private const uint FILE_ATTRIBUTE_NORMAL    = 0x0080;
+
+    private static readonly ConcurrentDictionary<string, BitmapSource?> TypeIconCache = new(StringComparer.OrdinalIgnoreCase);
+
+    // Types whose icon lives inside each individual file, so one icon per extension would be wrong.
+    private static readonly HashSet<string> PerFileIconExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".lnk", ".ico", ".url", ".scr", ".cur", ".ani", ".appref-ms", ".msc", ".cpl", ".pif",
+    };
+
     public static BitmapSource? GetIconForFile(string filePath)
         => FetchIconViaShgfi(filePath);
+
+    /// <summary>
+    /// Type icon from the extension alone (SHGFI_USEFILEATTRIBUTES: the file is never touched), cached.
+    /// First call per extension costs a shell lookup, every later call is a dictionary hit.
+    /// </summary>
+    public static BitmapSource? GetCachedTypeIcon(string path, bool isFolder)
+    {
+        if (string.IsNullOrEmpty(path) || path.StartsWith("::", StringComparison.Ordinal))
+            return null;
+
+        string key, probe;
+        uint attrs;
+
+        if (isFolder)
+        {
+            if (IsDriveRoot(path)) return null;
+            key = "<dir>";
+            probe = "folder";
+            attrs = FILE_ATTRIBUTE_DIRECTORY;
+        }
+        else
+        {
+            string ext = System.IO.Path.GetExtension(path);
+            if (PerFileIconExtensions.Contains(ext)) return null;
+            key = ext;
+            probe = "file" + ext;
+            attrs = FILE_ATTRIBUTE_NORMAL;
+        }
+
+        if (TypeIconCache.TryGetValue(key, out var cached))
+            return cached;
+
+        BitmapSource? icon = null;
+        var shfi = new SHFILEINFO();
+        if (SHGetFileInfo(probe, attrs, ref shfi, (uint)Marshal.SizeOf(shfi),
+                SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) != IntPtr.Zero
+            && shfi.hIcon != IntPtr.Zero)
+        {
+            icon = IconToBitmapSource(shfi.hIcon);
+        }
+
+        TypeIconCache[key] = icon;
+        return icon;
+    }
+
+    private static bool IsDriveRoot(string path)
+        => path.Length is >= 2 and <= 3 && path[1] == ':';
 
     public static async Task<BitmapSource?> GetThumbnailAsync(string filePath, int requestedSize, CancellationToken cancellationToken = default)
     {

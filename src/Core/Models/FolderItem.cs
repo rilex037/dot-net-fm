@@ -18,8 +18,7 @@ public sealed class FolderItem : INotifyPropertyChanged, IDisposable
     private long _sortSize;
     private string _sortType = "";
 
-    private CancellationTokenSource? _iconCts;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     public IIconProvider? IconProvider { get; set; }
 
@@ -89,47 +88,42 @@ public sealed class FolderItem : INotifyPropertyChanged, IDisposable
         set { _sortType = value; }
     }
 
-    public void CancelIconLoad()
-    {
-        _iconCts?.Cancel();
-        _iconCts?.Dispose();
-        _iconCts = null;
-    }
+    /// <summary>Set once the real icon has been requested, so scrolling back and forth never re-requests it.</summary>
+    public bool IconRequested { get; set; }
 
-    public async void LoadIconAsync(CancellationToken navigationToken = default, int requestedSize = 256)
-    {
-        if (_disposed || navigationToken.IsCancellationRequested || IconProvider == null) return;
+    /// <summary>True while <see cref="ItemCount"/> is a placeholder that still has to be filled in lazily.</summary>
+    public bool ItemCountPending { get; set; }
 
-        _iconCts?.Cancel();
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(navigationToken);
-        _iconCts = cts;
-        var token = cts.Token;
+    /// <summary>True when the lazy loader still has something to fetch for this item.</summary>
+    public bool NeedsLoad => !_disposed && (!IconRequested || ItemCountPending);
+
+    /// <summary>Forgets the loaded icon so it is fetched again (e.g. new icon size). The old image stays visible meanwhile.</summary>
+    public void ResetThumbnail() => IconRequested = false;
+
+    /// <summary>
+    /// Loads the real thumbnail/icon. Never blocks the caller's thread, never clears the current icon,
+    /// and swallows shell failures: a broken file must not break the loader.
+    /// </summary>
+    public async Task LoadIconAsync(CancellationToken token = default, int requestedSize = 256)
+    {
+        if (_disposed || token.IsCancellationRequested || IconProvider == null) return;
 
         try
         {
             var icon = await IconProvider.GetThumbnailAsync(FullPath, requestedSize, token).ConfigureAwait(false);
 
-            if (token.IsCancellationRequested || _disposed) return;
-            if (icon != null)
-                NativeIcon = icon;
+            if (token.IsCancellationRequested || _disposed || icon == null) return;
+
+            NativeIcon = icon;
         }
         catch (OperationCanceledException) { }
-        finally
-        {
-            if (ReferenceEquals(_iconCts, cts))
-                _iconCts = null;
-            cts.Dispose();
-        }
+        catch { }
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-
-        _iconCts?.Cancel();
-        _iconCts?.Dispose();
-        _iconCts = null;
 
         _nativeIcon = null;
         OnPropertyChanged(nameof(NativeIcon));

@@ -621,6 +621,8 @@ public partial class MainWindow : Window, IAppContextMenuHost
         };
 
         _activeView.SelectionChanged += UpdateSelectionStatus;
+
+        _activeView.VisibleItemsChanged += items => _tabs.ActiveTab?.RequestVisible(items);
     }
 
     private void WireUpSidebarAndNavEvents()

@@ -10,12 +10,12 @@ public sealed class TabStore : IDisposable
     private readonly NavigationService _navigation;
     private readonly IFileProvider _fileProvider;
     private readonly IDirectoryWatcher _directoryWatcher;
-    private readonly ObservableCollection<FolderItem> _folders;
-    private CancellationTokenSource? _navCts;
+    private readonly BulkObservableCollection<FolderItem> _folders;
+    private readonly ItemLoadScheduler _loader;
+    private CancellationTokenSource? _loadCts;
+    private int _loadVersion;
     private readonly Action _directoryChangedHandler;
     private readonly Dictionary<string, double> _scrollOffsets = new();
-
-    private const int BatchSize = 20;
 
     public TabStateRecord State => _state;
 
@@ -28,7 +28,8 @@ public sealed class TabStore : IDisposable
         _fileProvider = fileProvider;
         _navigation = new NavigationService(userProfilePath, fileProvider, iconProvider);
         _directoryWatcher = directoryWatcher;
-        _folders = new ObservableCollection<FolderItem>();
+        _folders = new BulkObservableCollection<FolderItem>();
+        _loader = new ItemLoadScheduler(fileProvider);
         Folders = new ReadOnlyObservableCollection<FolderItem>(_folders);
         _state = new TabStateRecord();
 
@@ -85,18 +86,14 @@ public sealed class TabStore : IDisposable
                 break;
 
             case TabAction.SetIconSize a:
-                _navCts?.Cancel();
-                _navCts?.Dispose();
-                _navCts = null;
-
-                foreach (var item in _folders)
-                    item.NativeIcon = null;
-
                 _state = TabReducer.Reduce(_state, action);
                 StateChanged?.Invoke(_state);
 
-                if (!string.IsNullOrEmpty(_state.ActivePath))
-                    _ = ReloadIconsAsync(a.Size);
+                // Keep the icons that are on screen; they are swapped for the new size as they load.
+                // The view re-reports what is on screen after the resize, which reloads them lazily.
+                _loader.Reset(a.Size);
+                foreach (var item in _folders)
+                    item.ResetThumbnail();
                 return;
 
             case TabAction.SetSort:
@@ -131,32 +128,35 @@ public sealed class TabStore : IDisposable
 
     private async void OnNavigationDirectoryLoaded(string path)
     {
-        _navCts?.Cancel();
-        _navCts?.Dispose();
-        _navCts = null;
-
-        foreach (var old in _folders)
-            old.Dispose();
+        // The previous listing stays on screen (icons included) until the new one is ready.
+        _loadCts?.Cancel();
+        var cts = _loadCts = new CancellationTokenSource();
+        int version = ++_loadVersion;
 
         List<FolderItem> items;
         try
         {
-            items = await _navigation.LoadDirectoryItemsAsync(path, _state.SortKey, _state.SortAscending);
+            items = await _navigation.LoadDirectoryItemsAsync(
+                path, _state.SortKey, _state.SortAscending, _state.IconSize, cts.Token);
         }
         catch
         {
-            Dispatch(new TabAction.StatusTextUpdated("Error loading directory"));
+            if (version == _loadVersion)
+                Dispatch(new TabAction.StatusTextUpdated("Error loading directory"));
             return;
         }
+
+        if (version != _loadVersion) return;
 
         Dispatch(new TabAction.DirectoryLoaded(path, items));
     }
 
     private void ApplyDirectoryLoaded(TabAction.DirectoryLoaded a)
     {
-        _folders.Clear();
-        foreach (var item in a.Items)
-            _folders.Add(item);
+        var previous = _folders.ToList();
+        _folders.ReplaceAll(a.Items);
+        foreach (var old in previous)
+            old.Dispose();
 
         _state = TabReducer.Reduce(_state, a);
 
@@ -166,73 +166,11 @@ public sealed class TabStore : IDisposable
 
         StateChanged?.Invoke(_state);
 
-        _ = LoadIconsBatchedAsync(a.Items);
+        _loader.Reset(_state.IconSize);
     }
 
-    private async System.Threading.Tasks.Task LoadIconsBatchedAsync(IReadOnlyList<FolderItem> items)
-    {
-        _navCts = new CancellationTokenSource();
-        var cts = _navCts;
-        var token = cts.Token;
-        var iconSize = _state.IconSize;
-
-        try
-        {
-            await Application.Current.Dispatcher.InvokeAsync(
-                () => { }, DispatcherPriority.Background);
-
-            for (int off = 0; off < items.Count; off += BatchSize)
-            {
-                if (token.IsCancellationRequested) break;
-
-                int end = Math.Min(off + BatchSize, items.Count);
-                for (int i = off; i < end; i++)
-                    items[i].LoadIconAsync(token, iconSize);
-
-                await Dispatcher.Yield(DispatcherPriority.Background);
-            }
-        }
-        finally
-        {
-            if (ReferenceEquals(_navCts, cts))
-            {
-                cts.Dispose();
-                _navCts = null;
-            }
-        }
-    }
-
-    private async System.Threading.Tasks.Task ReloadIconsAsync(int iconSize)
-    {
-        _navCts = new CancellationTokenSource();
-        var cts = _navCts;
-        var token = cts.Token;
-
-        try
-        {
-            await Application.Current.Dispatcher.InvokeAsync(
-                () => { }, DispatcherPriority.Background);
-
-            for (int off = 0; off < _folders.Count; off += BatchSize)
-            {
-                if (token.IsCancellationRequested) break;
-
-                int end = Math.Min(off + BatchSize, _folders.Count);
-                for (int i = off; i < end; i++)
-                    _folders[i].LoadIconAsync(token, iconSize);
-
-                await Dispatcher.Yield(DispatcherPriority.Background);
-            }
-        }
-        finally
-        {
-            if (ReferenceEquals(_navCts, cts))
-            {
-                cts.Dispose();
-                _navCts = null;
-            }
-        }
-    }
+    /// <summary>Called by the view with the items currently on screen; only these get their icons loaded.</summary>
+    public void RequestVisible(IReadOnlyList<FolderItem> visible) => _loader.Request(visible);
 
     public void SaveScrollOffset(string path, double offset)
     {
@@ -251,9 +189,9 @@ public sealed class TabStore : IDisposable
 
     public void Dispose()
     {
-        _navCts?.Cancel();
-        _navCts?.Dispose();
-        _navCts = null;
+        _loadCts?.Cancel();
+        _loadCts = null;
+        _loader.Dispose();
 
         _directoryWatcher.DirectoryChanged -= _directoryChangedHandler;
         _directoryWatcher.Dispose();
