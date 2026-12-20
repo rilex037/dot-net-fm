@@ -42,24 +42,21 @@ public class NavigationService
         return true;
     }
 
-    public async Task<List<FolderItem>> LoadDirectoryItemsAsync(string targetPath, string sortKey, bool sortAscending)
+    public async Task<List<FolderItem>> LoadDirectoryItemsAsync(string targetPath, string sortKey, bool sortAscending, int iconSize, CancellationToken cancellationToken = default)
     {
         TitleChanged?.Invoke(_fileProvider.GetDisplayTitle(targetPath));
 
         var items = new List<FolderItem>();
         try
         {
-            var result = await _fileProvider.GetItemsAsync(targetPath, 0, int.MaxValue, sortKey, sortAscending);
+            var result = await _fileProvider.GetItemsAsync(targetPath, 0, int.MaxValue, sortKey, sortAscending, cancellationToken);
 
-            foreach (var item in result.Items)
-            {
-                item.IconProvider = _iconProvider;
-
-                if (_iconProvider != null && item.NativeIcon == null)
-                    item.NativeIcon = _iconProvider.GetIconForFile(item.FullPath);
-
-                items.Add(item);
-            }
+            // Stage 1 only assigns the per-extension type icons (cached, no disk access) off the UI
+            // thread, so the listing appears at once. Real thumbnails are loaded afterwards, for the
+            // items on screen only, by the TabStore's ItemLoadScheduler.
+            var listed = result.Items;
+            await Task.Run(() => PrimeIcons(listed), cancellationToken);
+            items.AddRange(listed);
 
             string? freeSpaceStr = _fileProvider.GetFreeSpaceInfo(targetPath);
             string status = $"{items.Count} item{(items.Count == 1 ? "" : "s")}";
@@ -85,6 +82,16 @@ public class NavigationService
         }
 
         return items;
+    }
+
+    private void PrimeIcons(IReadOnlyList<FolderItem> listed)
+    {
+        foreach (var item in listed)
+        {
+            item.IconProvider = _iconProvider;
+            if (_iconProvider != null && item.NativeIcon == null)
+                item.NativeIcon = _iconProvider.GetCachedTypeIcon(item.FullPath, item.IsFolder);
+        }
     }
 
     public bool GoBack()

@@ -64,13 +64,13 @@ public sealed class WindowsFileProvider : IFileProvider
                     {
                         if (fsi is DirectoryInfo di)
                         {
-                            string targetPath = ResolveDirectoryTarget(di);
-                            string itemCount = CountEntries(targetPath, showHidden);
-
+                            // The entry count needs a directory listing per folder; it is filled in later
+                            // (GetFolderSummaryAsync) so it cannot hold up opening this folder.
                             items.Add(new FolderItem
                             {
                                 Name = di.Name,
-                                ItemCount = itemCount,
+                                ItemCount = "\u00A0",
+                                ItemCountPending = true,
                                 FullPath = di.FullName,
                                 IsFolder = true,
                                 SortDate = di.LastWriteTime
@@ -184,17 +184,39 @@ public sealed class WindowsFileProvider : IFileProvider
         return target;
     }
 
-    private static string CountEntries(string path, bool showHidden)
+    public Task<string?> GetFolderSummaryAsync(string path, CancellationToken cancellationToken = default)
+    {
+        if (ShellPathHelper.IsShellPath(path))
+            return Task.FromResult<string?>(null);
+
+        return Task.Run<string?>(() =>
+        {
+            bool showHidden = AppStore.ReadBool("view.showhidden", false);
+            string target = ResolveDirectoryTarget(new DirectoryInfo(path));
+            return CountEntries(target, showHidden, cancellationToken);
+        }, cancellationToken);
+    }
+
+    private static string CountEntries(string path, bool showHidden, CancellationToken cancellationToken)
     {
         try
         {
-            var dir = new DirectoryInfo(path);
-            int n = showHidden
-                ? dir.EnumerateFileSystemInfos().Count()
-                : dir.EnumerateFileSystemInfos().Count(fsi => (fsi.Attributes & FileAttributes.Hidden) == 0);
+            var options = new EnumerationOptions
+            {
+                AttributesToSkip = showHidden ? default : FileAttributes.Hidden,
+                IgnoreInaccessible = false,
+            };
+
+            int n = 0;
+            foreach (var _ in Directory.EnumerateFileSystemEntries(path, "*", options))
+            {
+                if ((++n & 0xFF) == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+            }
 
             return n == 0 ? "Empty Folder" : $"{n} item{(n == 1 ? "" : "s")}";
         }
+        catch (OperationCanceledException) { throw; }
         catch
         {
             return "???";
